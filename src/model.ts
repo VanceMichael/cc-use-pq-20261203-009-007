@@ -1,10 +1,20 @@
 export type Track = 'ski' | 'board';
 export type Level = 'first' | 'foundation' | 'turns' | 'independent';
-export type Role = 'office' | 'coach' | 'finance';
+export type Role = 'office' | 'coach' | 'assistant' | 'finance';
 export type Minute = number;
 export type BookingStatus = 'held' | 'enrolled' | 'cancelled' | 'expired' | 'bumped';
 export type SessionStatus = 'open' | 'running' | 'closed' | 'cancelled';
 export type Outcome = 'taught' | 'interrupted' | 'excused' | 'absent';
+// 现场补报的事实种类：出勤、观察（助教侧证）、授课（教练主证）。
+export type ReportKind = 'attendance' | 'observation' | 'teaching';
+// 阶段事实的生命周期：仅观察、已采纳、争议待核定、经有权人员确认、争议被驳回。
+export type FactStatus = 'observed' | 'adopted' | 'disputed' | 'confirmed' | 'rejected';
+// 同一事实多来源/重复收费等差异的类别。
+export type DifferenceCode =
+    | 'extra_subject'
+    | 'jointly_corroborated'
+    | 'post_billing_conflict'
+    | 'responsibility_gap';
 
 export interface Actor {
     id: string;
@@ -132,7 +142,7 @@ export interface Checkin {
     booking: string;
     by: string;
     at: Minute;
-    eligibility: Eligibility;
+    eligibility?: Eligibility;
 }
 
 export interface Mark {
@@ -141,6 +151,71 @@ export interface Mark {
     by: string;
     at: Minute;
     note: string;
+}
+
+/**
+ * 某员工在课次中实际负责的连续区间。duty 为 lead（当班教练）或 assistant（侧面观察的助教）。
+ * learners 为空表示负责当时全班名册；交接时按区间切分，保留前后实际负责关系。
+ */
+export interface DutySegment {
+    id: string;
+    lesson: string;
+    staff: string;
+    duty: 'lead' | 'assistant';
+    from: Minute;
+    to: Minute;
+    learners: string[];
+    note: string;
+}
+
+/**
+ * 一条来自现场的原始事实，可在线产生也可断线后补报。
+ * occurredAt 是事实发生时间，submittedAt 是实际提交（补报）时间，二者分别留痕。
+ */
+export interface FieldReport {
+    id: string;
+    booking: string;
+    lesson: string;
+    kind: ReportKind;
+    stage?: number;
+    units?: number;
+    note: string;
+    occurredAt: Minute;
+    submittedAt: Minute;
+    reporter: string;
+    reporterRole: Role;
+    backfill: boolean;
+    corroborates?: string;
+}
+
+/**
+ * 同一学员同一阶段的多来源事实归并为一个阶段事实。
+ * teaching 是教练主证、observation 是助教侧证；两者指向同一次练习时只保留一个计费事实。
+ */
+export interface StageFact {
+    id: string;
+    booking: string;
+    lesson: string;
+    stage: number;
+    status: FactStatus;
+    units?: number;
+    adoptedUnits?: number;
+    reports: string[];
+    decidedBy?: string;
+    decidedAt?: Minute;
+    decisionNote?: string;
+    billingLocked: boolean;
+}
+
+/** 与已核定内容不一致的补报，仅登记差异，不重复出账。 */
+export interface FieldDifference {
+    id: string;
+    lesson: string;
+    booking: string;
+    code: DifferenceCode;
+    report: string;
+    at: Minute;
+    detail: string;
 }
 
 export interface FieldRecord {
@@ -212,6 +287,10 @@ export interface State {
     packs: Record<string, Pack>;
     bookings: Record<string, Booking>;
     field: Record<string, FieldRecord>;
+    duties: Record<string, DutySegment>;
+    reports: Record<string, FieldReport>;
+    facts: Record<string, StageFact>;
+    differences: Record<string, FieldDifference>;
     invoices: Record<string, Invoice>;
     payments: Record<string, Payment>;
     credits: Record<string, Credit>;
@@ -228,6 +307,10 @@ export function emptyState(): State {
         packs: {},
         bookings: {},
         field: {},
+        duties: {},
+        reports: {},
+        facts: {},
+        differences: {},
         invoices: {},
         payments: {},
         credits: {},

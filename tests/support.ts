@@ -107,11 +107,30 @@ export async function fixture(t:TestContext) {
             const roster=await query('/lessons/'+id+'/roster');
             return command('/field/lessons/'+id+'/open',{expected:roster.revision},{role:'coach'});
         },
+        async backfillOpen(id='one',options:Options={}) {
+            const roster=await query('/lessons/'+id+'/roster');
+            return command('/field/lessons/'+id+'/backfill-open',{expected:roster.revision},options);
+        },
         async stage(id:string,expected:number,stage:number,units:number,note='现场完成') {
             return command('/field/bookings/'+id+'/stages',{expected,stage,units,note,at:now},{role:'coach'});
         },
         async resolve(id:string,expected:number,kind:string) {
             return command('/field/bookings/'+id+'/resolve',{expected,kind,reason:'已核对现场事实'},{role:'coach'});
+        },
+        async duty(lesson:string,data:Record<string,unknown>,options:Options={}) {
+            return command('/field/lessons/'+lesson+'/duties',data,options);
+        },
+        async handover(lesson:string,data:Record<string,unknown>,options:Options={}) {
+            return command('/field/lessons/'+lesson+'/handovers',data,options);
+        },
+        async report(data:Record<string,unknown>,options:Options={}) {
+            return command('/field/reports',data,options);
+        },
+        async settle(booking:string,stage:number,data:Record<string,unknown>,options:Options={}) {
+            return command('/field/bookings/'+booking+'/facts/'+stage+'/settle',data,options);
+        },
+        async register(booking:string,options:Options={}) {
+            return command('/field/bookings/'+booking+'/register',{},options);
         },
     };
 }

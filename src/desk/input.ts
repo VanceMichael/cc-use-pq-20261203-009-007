@@ -99,7 +99,7 @@ export function actor(headers:IncomingHttpHeaders):Actor {
     if (!headers['x-desk-actor'] || !headers['x-desk-role']) {
         throw new DeskError(401,'actor','须声明操作员工和岗位');
     }
-    return {id:id(headers['x-desk-actor'],'员工编号'),role:choice(headers['x-desk-role'],'岗位',['office','coach','finance'])};
+    return {id:id(headers['x-desk-actor'],'员工编号'),role:choice(headers['x-desk-role'],'岗位',['office','coach','assistant','finance'])};
 }
 
 export function coach(data:Input):Coach {
@@ -149,4 +149,32 @@ export function totals(raw:unknown) {
     return Object.fromEntries(keys.map(key=>[
         key,whole(row[key],key,key==='carries'?-Number.MAX_SAFE_INTEGER:0,Number.MAX_SAFE_INTEGER),
     ]));
+}
+
+export const dutyKind=(value:unknown)=>choice(value,'职责类型',['lead','assistant']);
+export const reportKind=(value:unknown)=>choice(value,'事实类型',['attendance','observation','teaching']);
+
+export function dutyInput(data:Input) {
+    return {
+        id:id(data.id),
+        staff:id(data.staff,'员工'),
+        duty:dutyKind(data.duty),
+        from:time(data.from,'职责开始'),
+        to:time(data.to,'职责结束'),
+        learners:ids(data.learners??[]),
+        note:string(data.note,'职责说明'),
+    };
+}
+
+export function reportInput(data:Input) {
+    const kind=reportKind(data.kind);
+    return {
+        id:id(data.id),
+        booking:id(data.booking,'学位'),
+        kind,
+        stage:kind==='attendance'?undefined:whole(data.stage,'阶段序号',0,11),
+        units:data.units===undefined?undefined:bps(data.units),
+        note:string(data.note,'现场记录'),
+        occurredAt:time(data.occurredAt,'事实发生时间'),
+    };
 }

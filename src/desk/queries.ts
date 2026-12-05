@@ -4,6 +4,7 @@ import { availablePlanning, enrollmentOptions } from '../program/availability.js
 import { roster } from '../program/planner.js';
 import { packBalance } from '../sales/entitlements.js';
 import { atVenue, brief, learnerItinerary } from '../field/gate.js';
+import { financeSettlement, lessonCoverage, lessonReportBook } from '../field/backfill.js';
 import { aging, balanceInvoice } from '../finance/billing.js';
 import { previewPeriod, receiptBook } from '../finance/periods.js';
 import { classCharges, explainCharge } from '../finance/explain.js';
@@ -140,5 +141,36 @@ export const queries:Query[]=[
         roles:['office','finance'],path:/^\/audit$/,
         view:(_s,p,_n,_id,j)=>j.audit(input.since(p,'after',0,0,Number.MAX_SAFE_INTEGER),
             input.since(p,'limit',30,1,100),input.optional(p.get('subject')??undefined,v=>input.id(v))),
+    },
+    {
+        roles:['office','coach','assistant'],path:/^\/lessons\/([^/]+)\/reports$/,
+        view:(s,_p,_n,id,_j,a)=>{
+            const lesson=find(s.lessons,id,'lesson');
+            if (a.role==='coach'&&!lesson.coaches.includes(a.id)) {
+                authorize(a,'office');
+            }
+            if (a.role==='assistant') {
+                const covered=Object.values(s.duties).some(row=>row.lesson===id
+                    && row.staff===a.id && row.duty==='assistant');
+                if (!covered) {
+                    authorize(a,'office');
+                }
+            }
+            return lessonReportBook(s,id);
+        },
+    },
+    {
+        roles:['office','coach'],path:/^\/lessons\/([^/]+)\/coverage$/,
+        view:(s,_p,_n,id,_j,a)=>{
+            const lesson=find(s.lessons,id,'lesson');
+            if (a.role==='coach'&&!lesson.coaches.includes(a.id)) {
+                authorize(a,'office');
+            }
+            return lessonCoverage(s,id);
+        },
+    },
+    {
+        roles:['finance'],path:/^\/lessons\/([^/]+)\/settlement$/,
+        view:(s,_p,_n,id)=>financeSettlement(s,id),
     },
 ];

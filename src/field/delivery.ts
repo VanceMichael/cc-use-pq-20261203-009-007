@@ -1,10 +1,14 @@
 import {
-    addAmounts, conflict, expectRevision, find, insert, participants, refuse,
+    conflict, expectRevision, find, insert, participants, refuse,
     type Actor,type Booking,type FieldRecord,type Lesson,type Mark,type Minute,type Outcome,type State,
 } from '../model.js';
 import { eligibility } from '../program/eligibility.js';
 import { issueInvoice } from '../finance/billing.js';
 import { flushExpired } from '../sales/admission.js';
+import {
+    attendanceProven, ensureField, factKey, lockBookingFacts, materialize, onlineReportId,
+    receiveReport, recognizedBps, seedLeadDuties,
+} from './reporting.js';
 
 function actingCoach(lesson:Lesson,actor:Actor) {
     if (!lesson.coaches.includes(actor.id) || actor.role!=='coach') {
@@ -38,10 +42,44 @@ export function openClass(state:State,id:string,expected:number,actor:Actor,now:
     for (const entry of booked) {
         insert(state.field,entry.id,{booking:entry.id,marks:[],revision:1});
     }
+    seedLeadDuties(state,lesson);
     lesson.status='running';
     lesson.openedAt=now;
     lesson.rosterRevision+=1;
     return {lesson,bookings:booked.map(entry=>entry.id)};
+}
+
+/**
+ * 断线后补办开课：课次时段已过、尚未开课时，由教务或当班教练把课次置为可补报状态，
+ * 并为每名当班教练冻结负责区间。名册在开课时点冻结。
+ */
+export function reopenForBackfill(state:State,id:string,expected:number,actor:Actor,now:Minute) {
+    const lesson=find(state.lessons,id,'lesson');
+    if (actor.role!=='office' && actor.role!=='coach') {
+        refuse('backfill_role','只有教务或当班教练能够补办开课');
+    }
+    if (actor.role==='coach' && !lesson.coaches.includes(actor.id)) {
+        refuse('coach_assignment','只有本次课的教练能够补办开课');
+    }
+    if (lesson.status!=='open' || now<lesson.end) {
+        conflict('backfill_window','仅课次结束后仍未在线开课的班次可以补办开课');
+    }
+    expectRevision(lesson.rosterRevision,expected);
+    flushExpired(state,now,id);
+    const booked=participants(state,id,now).filter(row=>row.status==='enrolled');
+    if (!booked.length) {
+        conflict('empty_roster','没有已确认学员的课程不能补办开课');
+    }
+    for (const entry of booked) {
+        if (!state.field[entry.id]) {
+            state.field[entry.id]={booking:entry.id,marks:[],revision:1};
+        }
+    }
+    seedLeadDuties(state,lesson);
+    lesson.status='running';
+    lesson.openedAt=now;
+    lesson.rosterRevision+=1;
+    return {lesson,bookings:booked.map(entry=>entry.id),backfill:true};
 }
 
 export function markCheckin(state:State,id:string,expected:number,actor:Actor,now:Minute) {
@@ -54,6 +92,10 @@ export function markCheckin(state:State,id:string,expected:number,actor:Actor,no
     const qualification=eligibility(learner,lesson.product,lesson.start,lesson.end,now);
     field.checkin={booking:id,by:actor.id,at:now,eligibility:structuredClone(qualification)};
     field.revision+=1;
+    receiveReport(state,{
+        id:onlineReportId(state,id,'attendance'),booking:id,kind:'attendance',
+        note:'在线签到',occurredAt:now,
+    },actor,now);
     return field;
 }
 
@@ -75,15 +117,19 @@ export function markStage(state:State,id:string,expected:number,data:Omit<Mark,'
     }
     field.marks.push({...data,by:actor.id});
     field.revision+=1;
+    receiveReport(state,{
+        id:onlineReportId(state,id,'teaching',data.stage),booking:id,kind:'teaching',
+        stage:data.stage,units:data.units,note:data.note,occurredAt:data.at,
+    },actor,now);
     return field;
 }
 
-function taughtFraction(lesson:Lesson,field:FieldRecord) {
-    return Math.floor(addAmounts(field.marks,mark=>mark.units*lesson.product.stageWeights[mark.stage])/10000);
+function taughtFraction(state:State,lesson:Lesson,field:FieldRecord) {
+    return recognizedBps(state,lesson,field.booking);
 }
 
-function applicable(lesson:Lesson,field:FieldRecord,kind:Outcome, now:Minute) {
-    const taught=taughtFraction(lesson,field);
+function applicable(state:State,lesson:Lesson,field:FieldRecord,kind:Outcome, now:Minute) {
+    const taught=taughtFraction(state,lesson,field);
     if (kind==='taught' && (!field.checkin || taught!==10000)) {
         conflict('incomplete_teaching','未实际完整教学，不可登记全课交付');
     }
@@ -93,7 +139,8 @@ function applicable(lesson:Lesson,field:FieldRecord,kind:Outcome, now:Minute) {
     if (kind==='excused' && taught>0) {
         conflict('delivery_exists','已有授课记录，请按实际部分交付办理');
     }
-    if (kind==='absent' && (field.checkin || field.marks.length || now<lesson.end)) {
+    if (kind==='absent' && (attendanceProven(state,field.booking)
+        || recognizedBps(state,lesson,field.booking)>0 || now<lesson.end)) {
         conflict('absence_not_proven','有签到或授课，或者课次未过结束时间，不得登记缺勤');
     }
     return taught;
@@ -106,7 +153,7 @@ export function resolveClassVisit(state:State,id:string,expected:number,kind:Out
     if (field.resolution) {
         conflict('outcome_written','已有出勤决定，不能直接覆盖');
     }
-    applicable(lesson,field,kind,now);
+    applicable(state,lesson,field,kind,now);
     field.resolution={kind,by:actor.id,at:now,reason};
     field.revision+=1;
     return field;
@@ -129,6 +176,20 @@ export function amendUnbilledMark(state:State,id:string,expected:number, stage:n
     const earlier=structuredClone(mark);
     mark.units=units;
     mark.note=note;
+    const source=Object.values(state.reports)
+        .filter(row=>row.booking===id && row.kind==='teaching' && row.stage===stage
+            && row.reporter===actor.id)
+        .sort((a,b)=>b.occurredAt-a.occurredAt)[0];
+    if (source) {
+        source.units=units;
+        source.note=note;
+        const fact=state.facts[factKey(id,stage)];
+        if (fact && (fact.status==='adopted' || fact.status==='confirmed')) {
+            fact.adoptedUnits=units;
+            fact.units=units;
+        }
+        materialize(state,find(state.bookings,id,'booking'),lesson);
+    }
     field.revision+=1;
     return {record:field,previous:earlier};
 }
@@ -139,7 +200,8 @@ function closeParticipant(state:State,booking:Booking,lesson:Lesson,actor:Actor,
     if (!outcome) {
         conflict('roster_unresolved','名册上还有未核定结果的学员 ' + booking.id);
     }
-    const fraction=applicable(lesson,field,outcome.kind,now);
+    const fraction=applicable(state,lesson,field,outcome.kind,now);
+    lockBookingFacts(state,booking.id);
     return issueInvoice(state,booking,outcome.kind==='absent'?'absent':'teaching',
         outcome.kind==='absent'?booking.quote.noShowBps:fraction,actor,now);
 }
@@ -167,5 +229,5 @@ export function unfinished(state:State,lesson:Lesson) {
         .map(item=>find(state.field,item.id,'field'))
         .filter(row=>!row.resolution)
         .map(row=>({booking:row.booking, checkedIn:Boolean(row.checkin),
-            lastStage:row.marks.at(-1)?.stage ?? -1, completedBps:taughtFraction(lesson,row)}));
+            lastStage:row.marks.at(-1)?.stage ?? -1, completedBps:taughtFraction(state,lesson,row)}));
 }

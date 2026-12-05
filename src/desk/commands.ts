@@ -6,16 +6,20 @@ import { addConsent, recordAssessment, registerLearner, revokeConsent } from '..
 import { changeSlot, createLesson, reviseCapacity } from '../program/planner.js';
 import { cancelLesson, confirmBooking, flushExpired, hold, withdrawBooking } from '../sales/admission.js';
 import { extendPack, sellPack } from '../sales/entitlements.js';
-import { amendUnbilledMark, closeClass, markCheckin, markStage, openClass, resolveClassVisit } from '../field/delivery.js';
+import { amendUnbilledMark, closeClass, markCheckin, markStage, openClass, reopenForBackfill, resolveClassVisit } from '../field/delivery.js';
+import {
+    backfillReport, registerBookingTeaching, registerDuty, registerHandover, settleFact,
+} from '../field/backfill.js';
 import { collect, refund } from '../finance/billing.js';
 import { closePeriod } from '../finance/periods.js';
 import * as input from './input.js';
 
 interface Command {
     role:Role;
+    roles?:Role[];
     name:string;
     path:RegExp;
-    process:(s:State,d:input.Input,a:Actor,now:Minute,key:string)=>unknown;
+    process:(s:State,d:input.Input,a:Actor,now:Minute,...keys:string[])=>unknown;
 }
 
 export const commands:Command[]=[
@@ -141,6 +145,37 @@ export const commands:Command[]=[
     {
         role:'coach',name:'field_close',path:/^\/field\/lessons\/([^/]+)\/close$/,
         process:(state,data,actor,now,id)=>closeClass(state,id,input.revision(data.expected),actor,now),
+    },
+    {
+        role:'office',name:'duty_assign',path:/^\/field\/lessons\/([^/]+)\/duties$/,
+        process:(state,data,actor,now,id)=>registerDuty(state,id,input.dutyInput(data),actor,now),
+    },
+    {
+        role:'office',name:'duty_handover',path:/^\/field\/lessons\/([^/]+)\/handovers$/,
+        process:(state,data,actor,now,id)=>registerHandover(state,id,{
+            id:input.id(data.id),at:input.time(data.at,'交接时刻'),
+            outgoing:input.id(data.outgoing,'原负责教练'),incoming:input.id(data.incoming,'接手教练'),
+            learners:input.ids(data.learners??[]),note:input.string(data.note,'交接说明'),
+        },actor,now),
+    },
+    {
+        role:'office',name:'field_backfill_open',path:/^\/field\/lessons\/([^/]+)\/backfill-open$/,
+        process:(state,data,actor,now,id)=>reopenForBackfill(state,id,input.revision(data.expected),actor,now),
+    },
+    {
+        role:'coach',roles:['coach','assistant'],name:'field_report',path:/^\/field\/reports$/,
+        process:(state,data,actor,now)=>backfillReport(state,input.reportInput(data),actor,now),
+    },
+    {
+        role:'office',name:'fact_settle',path:/^\/field\/bookings\/([^/]+)\/facts\/([0-9]+)\/settle$/,
+        process:(state,data,actor,now,id,stage)=>settleFact(state,id,Number(stage),
+            input.choice(data.decision,'核定决定',['confirm','reject']),
+            input.optional(data.units,v=>input.bps(v)),
+            input.string(data.note,'核定说明'),actor,now),
+    },
+    {
+        role:'office',name:'teaching_register',path:/^\/field\/bookings\/([^/]+)\/register$/,
+        process:(state,_data,actor,now,id)=>registerBookingTeaching(state,id,actor,now),
     },
     {
         role:'finance',name:'payment_collect',path:/^\/payments$/,

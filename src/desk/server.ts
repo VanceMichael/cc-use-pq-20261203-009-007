@@ -44,9 +44,9 @@ function send(response:ServerResponse,status:number,value:unknown) {
     response.end(data);
 }
 
-function pathKey(match:RegExpMatchArray) {
+function decodeKey(value:string) {
     try {
-        return match[1]?input.id(decodeURIComponent(match[1])):'';
+        return input.id(decodeURIComponent(value));
     } catch (error) {
         if (error instanceof URIError) {
             throw new DeskError(400,'path_encoding','路径编码不合法');
@@ -77,7 +77,7 @@ export function desk(file:string,clock:Clock=actualClock,onError?:(error:unknown
                         continue;
                     }
                     authorize(actor,...query.roles);
-                    const key=pathKey(match);
+                    const key=match[1]?decodeKey(match[1]):'';
                     const result=journal.read(state=>query.view(state,url.searchParams,now,key,journal,actor));
                     send(response,200,result);
                     return;
@@ -88,14 +88,15 @@ export function desk(file:string,clock:Clock=actualClock,onError?:(error:unknown
                     if (!match) {
                         continue;
                     }
-                    authorize(actor,command.role);
-                    const key=pathKey(match);
+                    authorize(actor,...(command.roles??[command.role]));
+                    const groups=match.slice(1).map(value=>decodeKey(value));
+                    const key=groups[0]??'';
                     const reqKey=input.id(request.headers['idempotency-key'],'请求编号');
                     const data=await receive(request);
                     const subject=key || input.optional(data.id,v=>input.id(v)) || 'desk';
-                    const digest=fingerprint({operation:command.name,key,data});
+                    const digest=fingerprint({operation:command.name,key:groups,data});
                     const result=journal.write({actor,key:reqKey,digest,operation:command.name,subject,at:now},
-                        state=>command.process(state,data,actor,now,key));
+                        state=>command.process(state,data,actor,now,...groups));
                     send(response,200,result);
                     return;
                 }

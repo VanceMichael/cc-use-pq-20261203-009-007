@@ -17,11 +17,11 @@ try {
     assert.ok(address&&typeof address!=='string');
     const base='http://127.0.0.1:'+address.port;
     let key=0;
-    const use=async (path:string,body?:unknown,role:Role='office')=>{
+    const use=async (path:string,body?:unknown,role:Role='office',actor?:string)=>{
         const response=await fetch(base+path,{
             method:body===undefined?'GET':'POST',
             headers:{
-                'x-desk-actor':role==='coach'?'coach-li':role,
+                'x-desk-actor':actor??(role==='coach'?'coach-li':role),
                 'x-desk-role':role,
                 'content-type':'application/json',
                 'idempotency-key':'demo-'+ ++key,
@@ -64,6 +64,43 @@ try {
     const reconcile=await use('/finance/reconcile',undefined,'finance');
     assert.equal(reconcile.ok,true);
     console.log(JSON.stringify({lesson:settled.lesson.id,invoice:settled.invoices[0],pack:pack.balance},null,2));
+
+    // 第二堂：现场网络中断，教练与助教课后分别补报，工作台按职责核对并归并多来源事实。
+    await use('/coaches',{id:'coach-chen',highest:'independent',endorsements:['ski'],
+        availability:[{from:day,to:day+600}]});
+    await use('/learners',{id:'zhou',name:'小周',birth:'1996-01-02'});
+    await use('/lessons',{id:'lesson-offline',product:'ski-intro',venue:'hillside',
+        start:day+180,end:day+240,coaches:['coach-li'],seatCount:4});
+    await use('/bookings',{id:'seat-offline',lesson:'lesson-offline',learner:'zhou'});
+    await use('/bookings/seat-offline/confirm',{expected:1});
+    // 教务登记助教 chen 的侧面观察职责。
+    await use('/field/lessons/lesson-offline/duties',{
+        id:'assist-chen',staff:'coach-chen',duty:'assistant',
+        from:day+180,to:day+240,learners:[],note:'侧面观察',
+    });
+    now=day+300;
+    const offlineRoster=await use('/lessons/lesson-offline/roster');
+    await use('/field/lessons/lesson-offline/backfill-open',{expected:offlineRoster.revision});
+    // 教练补报出勤与第一阶段授课（教练头默认即 coach-li）。
+    await use('/field/reports',{
+        id:'offline-att',booking:'seat-offline',kind:'attendance',note:'到场',occurredAt:day+182,
+    },'coach');
+    await use('/field/reports',{
+        id:'offline-teach-0',booking:'seat-offline',kind:'teaching',stage:0,units:10000,
+        note:'器具认识已带练',occurredAt:day+195,
+    },'coach');
+    // 助教旁证同一练习，归并进同一事实，不重复计费。
+    const witnessed=await use('/field/reports',{
+        id:'offline-obs-0',booking:'seat-offline',kind:'observation',stage:0,units:10000,
+        note:'旁证器具认识完成',occurredAt:day+196,
+    },'assistant','coach-chen');
+    assert.equal(witnessed.fact.reports.length,2);
+    const coverage=await use('/lessons/lesson-offline/coverage');
+    assert.equal(coverage.rows[0].recognizedBps,3000);
+    const reportBook=await use('/lessons/lesson-offline/reports');
+    assert.equal(reportBook.roster[0].reports.length,3);
+    console.log(JSON.stringify({offlineLesson:'lesson-offline',coverage:coverage.rows[0],
+        fact:witnessed.fact},null,2));
 } finally {
     server.closeAllConnections();
     await new Promise<void>((resolve,reject)=>server.close(error=>error?reject(error):resolve()));
